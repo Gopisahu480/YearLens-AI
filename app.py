@@ -15,6 +15,7 @@ from services.planner import plan_prompt
 from services.story_generator import story_prompt
 from services.evidence import validate_evidence, cited_records
 from services.workflow import reset_workflow, accept_analysis, accept_plan
+from services.dashboard import workflow_status
 
 load_dotenv()
 
@@ -26,7 +27,8 @@ st.set_page_config(
 
 
 st.title("📊 YearLens AI")
-st.caption("Reflect. Understand. Improve.")
+st.caption("Reflect. Understand. Improve. | Evidence-based annual reflection powered by Gemini")
+st.markdown("Upload your year, explore patterns, challenge conclusions, and build a realistic plan.")
 
 def ask_ai(prompt, records):
     """Display safe service errors in the UI."""
@@ -85,6 +87,9 @@ st.sidebar.caption(
 consent = st.sidebar.checkbox(
     "I agree to send analysis data to Gemini"
 )
+
+if not consent:
+    st.sidebar.info("Enable consent to use AI features. The dashboard works without AI.")
 
 records = []
 
@@ -150,7 +155,7 @@ for key, default in {"corrections": [], "analysis_version": 0, "plan_version": N
 private_ids = st.sidebar.multiselect(
     "Mark records as private",
     df["evidence_id"].tolist(),
-    key=f"privacy_{hash(signature)}"
+    key=f"privacy_{signature}"
 )
 
 public_records = filter_public_records(records, private_ids)
@@ -160,6 +165,12 @@ if st.session_state.get("private_ids") != private_ids:
     st.session_state.story = ""
 
 # ---------------- DASHBOARD ----------------
+
+status = workflow_status(st.session_state)
+a, b, c = st.columns(3)
+a.caption(f"Analysis: {status['analysis']}")
+b.caption(f"Action plan: {status['plan']}")
+c.caption(f"Share story: {status['story']}")
 
 c1, c2, c3, c4 = st.columns(4)
 
@@ -182,6 +193,7 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 
 with tab1:
     st.subheader("Your Year at a Glance")
+    st.caption("Charts summarize available dated records only; missing values are not evidence of inactivity.")
 
     if "date" in df.columns:
         chart = df.copy()
@@ -192,9 +204,8 @@ with tab1:
             utc=True
         ).dt.strftime("%Y-%m")
 
-        st.bar_chart(
-            chart.groupby("month").size()
-        )
+        st.subheader("Recorded activities by month")
+        st.bar_chart(chart.groupby("month").size())
 
         if "hours" in chart.columns:
             chart["hours"] = pd.to_numeric(
@@ -212,6 +223,7 @@ with tab1:
             )
 
             st.subheader("Reported Stress Trends")
+            st.caption("Monthly mean of available self-reported stress values; not a clinical assessment.")
             st.line_chart(
                 chart.groupby("month")["stress"].mean()
             )
@@ -281,6 +293,8 @@ with tab3:
             "content": question
         })
 
+        st.session_state.messages = st.session_state.messages[-20:]
+
         with st.chat_message("user"):
             st.write(question)
 
@@ -336,7 +350,7 @@ with tab5:
 
     st.caption("Review the public records before generating.")
 
-    st.dataframe(pd.DataFrame(public_records))
+    st.dataframe(pd.DataFrame(redact_contacts(public_records)))
 
     if st.button(
         "Generate Shareable Story",
@@ -357,11 +371,13 @@ with tab5:
         show_evidence(st.session_state.story, redact_contacts(public_records))
 
         st.warning("Review for sensitive details before sharing.")
+        reviewed = st.checkbox("I reviewed this story for sensitive details", key="story_review_" + hashlib.sha256(st.session_state.story.encode()).hexdigest())
 
         st.download_button(
             "Download Year-in-Review Story",
             st.session_state.story,
-            "year_in_review.md"
+            "year_in_review.md",
+            disabled=not reviewed
         )
 
 st.divider()
