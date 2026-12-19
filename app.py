@@ -11,6 +11,8 @@ from services.analyzer import analysis_prompt, revision_prompt
 from services.chat_service import chat_prompt
 from services.planner import plan_prompt
 from services.story_generator import story_prompt
+from services.evidence import validate_evidence, cited_records
+from services.workflow import reset_workflow, accept_analysis, accept_plan
 
 load_dotenv()
 
@@ -27,10 +29,33 @@ st.caption("Reflect. Understand. Improve.")
 def ask_ai(prompt, records):
     """Display safe service errors in the UI."""
     try:
-        return generate_response(prompt, records)
+        result = generate_response(prompt, records)
+        if result:
+            report = validate_evidence(result, records)
+            if report.invalid_ids or report.invalid_ranges:
+                st.warning("Response withheld: it references unavailable evidence. Please retry.")
+                return None
+        return result
     except (ValueError, RuntimeError) as exc:
         st.error(str(exc))
         return None
+
+
+def show_evidence(text, source_records):
+    """Expose citation coverage and original records without extra API calls."""
+    report = validate_evidence(text, source_records)
+    with st.expander("Evidence check & source explorer"):
+        a, b, c = st.columns(3)
+        a.metric("Valid cited IDs", len(report.valid_ids))
+        b.metric("Cited text lines", f"{report.cited_blocks}/{report.total_blocks}")
+        c.metric("Uncertainty keyword lines", report.uncertainty_blocks)
+        st.caption("Citation checks verify IDs, not factual accuracy. Line coverage is a heuristic, not a quality score.")
+        if report.invalid_ids or report.invalid_ranges:
+            st.warning("Unavailable evidence references detected.")
+        if not report.valid_ids:
+            st.info("No source IDs cited. Review the answer before relying on it.")
+        else:
+            st.dataframe(pd.DataFrame(cited_records(report, source_records)))
 
 
 # ---------------- SIDEBAR ----------------
@@ -107,10 +132,12 @@ signature = json.dumps(records, default=str, sort_keys=True)
 
 if st.session_state.get("signature") != signature:
     st.session_state.signature = signature
-    st.session_state.analysis = ""
-    st.session_state.plan = ""
-    st.session_state.story = ""
-    st.session_state.messages = []
+    reset_workflow(st.session_state)
+
+# Initialize new state fields for existing sessions.
+for key, default in {"corrections": [], "analysis_version": 0, "plan_version": None}.items():
+    if key not in st.session_state:
+        st.session_state[key] = default
 
 # ---------------- PRIVACY ----------------
 
@@ -194,13 +221,20 @@ with tab2:
     if st.button("Analyze My Year", disabled=not consent):
 
         with st.spinner("Analyzing your year..."):
-            result = ask_ai(analysis_prompt(), records)
+            result = ask_ai(analysis_prompt(st.session_state.corrections), records)
 
             if result:
-                st.session_state.analysis = result
+                accept_analysis(st.session_state, result)
 
     if st.session_state.analysis:
+        st.caption(f"Analysis version {st.session_state.analysis_version} · {len(st.session_state.corrections)} accepted clarifications")
+        with st.expander("Accepted user feedback history"):
+            for item in st.session_state.corrections:
+                st.text(item)
+            if not st.session_state.corrections:
+                st.caption("No accepted corrections yet.")
         st.markdown(st.session_state.analysis)
+        show_evidence(st.session_state.analysis, records)
 
         correction = st.text_area(
             "Challenge or correct an AI conclusion"
@@ -214,18 +248,20 @@ with tab2:
                 revision_prompt(st.session_state.analysis, correction), records)
 
             if result:
-                st.session_state.analysis = result
-                st.session_state.plan = ""
+                accept_analysis(st.session_state, result, correction)
                 st.rerun()
 
 # ---------------- AI CHAT ----------------
 
 with tab3:
     st.subheader("Ask Questions About Your Year")
+    st.caption("Chat uses current analysis and accepted feedback. To update conclusions, use Revise Analysis in the AI Analysis tab. Chat history resets after a successful analysis update.")
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
+            if message["role"] == "assistant":
+                show_evidence(message["content"], records)
 
     question = st.chat_input(
         "Which month was most demanding?",
@@ -244,10 +280,12 @@ with tab3:
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
                 answer = ask_ai(
-                    chat_prompt(st.session_state.messages, question), records)
+                    chat_prompt(st.session_state.messages[:-1], question,
+                                st.session_state.analysis, st.session_state.corrections), records)
 
                 if answer:
                     st.markdown(answer)
+                    show_evidence(answer, records)
 
                     st.session_state.messages.append({
                         "role": "assistant",
@@ -263,13 +301,15 @@ with tab4:
 
         with st.spinner("Creating personalized goals..."):
             result = ask_ai(
-                plan_prompt(st.session_state.analysis), records)
+                plan_prompt(st.session_state.analysis, st.session_state.corrections), records)
 
             if result:
-                st.session_state.plan = result
+                accept_plan(st.session_state, result)
 
-    if st.session_state.plan:
+    if st.session_state.plan and st.session_state.plan_version == st.session_state.analysis_version:
+        st.caption(f"Based on analysis version {st.session_state.plan_version} (0 means source records only).")
         st.markdown(st.session_state.plan)
+        show_evidence(st.session_state.plan, records)
 
         st.download_button(
             "Download Action Plan",
@@ -303,6 +343,7 @@ with tab5:
 
     if st.session_state.story:
         st.markdown(st.session_state.story)
+        show_evidence(st.session_state.story, public_records)
 
         st.warning("Review for sensitive details before sharing.")
 

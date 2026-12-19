@@ -12,9 +12,10 @@ Do not invent evidence IDs.
 Explain what changed and why.
 """
 
-def analysis_prompt():
+def analysis_prompt(corrections=()):
     """Build the task prompt for Gemini."""
-    return """
+    return f"""
+Accepted user clarifications (not independently verified): {list(corrections)}
 Analyze the supplied yearly records.
 
 Include:
