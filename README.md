@@ -42,3 +42,6 @@ Full analysis sends records to Gemini only after consent. Private flags exclude 
 
 ## Deployment
 Deploy `app.py` from the main branch using Streamlit Community Cloud. Set Gemini credentials in deployment secrets, not the repository. Verify the public app in an incognito browser before submission.
+
+## Performance and accessibility (Module 12)
+Session-local bounded LRU caches avoid repeated parsing, monthly aggregation, evidence checks and identical successful AI requests. Keys include exact inputs and model; changing data or privacy selection clears relevant caches. The sidebar exposes cache hit/miss counts and a fresh-output control. No cross-user cache or disk persistence is used. Monthly charts have numerical table and plain-text alternatives. Run `python benchmark.py` to reproduce the offline evidence-validation benchmark in BENCHMARK.md; it includes hashing overhead and does not measure live Gemini latency. Run `python -m pytest -v` for regression tests. Full browser accessibility and live API behavior still require manual verification.

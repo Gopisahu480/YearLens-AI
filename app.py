@@ -1,5 +1,8 @@
 
 import json
+import os
+from copy import deepcopy
+from services.performance import SessionCache, fingerprint, file_key, monthly_summary
 import hashlib
 from services.security import MAX_FILES, MAX_RECORDS, redact_contacts, contains_contacts, allowed_file
 import pandas as pd
@@ -30,12 +33,33 @@ st.title("📊 YearLens AI")
 st.caption("Reflect. Understand. Improve. | Evidence-based annual reflection powered by Gemini")
 st.markdown("Upload your year, explore patterns, challenge conclusions, and build a realistic plan.")
 
+for cache_name, capacity in [('parse_cache', 2), ('dashboard_cache', 2), ('evidence_cache', 32), ('ai_cache', 8)]:
+    if cache_name not in st.session_state:
+        st.session_state[cache_name] = SessionCache(capacity)
+
+
+def evidence_report(text, records):
+    key = (fingerprint(text), fingerprint(records))
+    return st.session_state.evidence_cache.get(key, lambda: validate_evidence(text, records))
+
+
 def ask_ai(prompt, records):
     """Display safe service errors in the UI."""
     try:
-        result = generate_response(prompt, records)
+        key = fingerprint([os.getenv('GEMINI_MODEL', 'gemini-2.5-flash'), prompt, records])
+        def compute():
+            result = generate_response(prompt, records)
+            if result:
+                report = evidence_report(result, records)
+                if report.invalid_ids or report.invalid_ranges:
+                    return None
+            return result
+        result = st.session_state.ai_cache.get(key, compute)
+        if not result:
+            st.warning("No usable AI response. Retry the request.")
+            return None
         if result:
-            report = validate_evidence(result, records)
+            report = evidence_report(result, records)
             if report.invalid_ids or report.invalid_ranges:
                 st.warning("Response withheld: it references unavailable evidence. Please retry.")
                 return None
@@ -47,7 +71,7 @@ def ask_ai(prompt, records):
 
 def show_evidence(text, source_records):
     """Expose citation coverage and original records without extra API calls."""
-    report = validate_evidence(text, source_records)
+    report = evidence_report(text, source_records)
     with st.expander("Evidence check & source explorer"):
         a, b, c = st.columns(3)
         a.metric("Valid cited IDs", len(report.valid_ids))
@@ -113,7 +137,7 @@ if uploads:
         else:
             st.warning(f"{file.name} exceeds 2 MB")
 
-    loaded, errors = load_data(valid_files)
+    loaded, errors = deepcopy(st.session_state.parse_cache.get(file_key(valid_files), lambda: load_data(valid_files)))
     records.extend(loaded)
     for error in errors:
         st.warning(error)
@@ -144,6 +168,8 @@ signature = hashlib.sha256(json.dumps(records, default=str, sort_keys=True).enco
 if st.session_state.get("signature") != signature:
     st.session_state.signature = signature
     reset_workflow(st.session_state)
+    for name in ("dashboard_cache", "evidence_cache", "ai_cache"):
+        st.session_state[name].items.clear()
 
 # Initialize new state fields for existing sessions.
 for key, default in {"corrections": [], "analysis_version": 0, "plan_version": None}.items():
@@ -163,6 +189,8 @@ public_records = filter_public_records(records, private_ids)
 if st.session_state.get("private_ids") != private_ids:
     st.session_state.private_ids = private_ids
     st.session_state.story = ""
+    st.session_state.ai_cache.items.clear()
+    st.session_state.evidence_cache.items.clear()
 
 # ---------------- DASHBOARD ----------------
 
@@ -195,38 +223,20 @@ with tab1:
     st.subheader("Your Year at a Glance")
     st.caption("Charts summarize available dated records only; missing values are not evidence of inactivity.")
 
-    if "date" in df.columns:
-        chart = df.copy()
-
-        chart["month"] = pd.to_datetime(
-            chart["date"],
-            errors="coerce",
-            utc=True
-        ).dt.strftime("%Y-%m")
-
-        st.subheader("Recorded activities by month")
-        st.bar_chart(chart.groupby("month").size())
-
-        if "hours" in chart.columns:
-            chart["hours"] = pd.to_numeric(
-                chart["hours"], errors="coerce"
-            )
-
-            st.subheader("Monthly Workload")
-            st.bar_chart(
-                chart.groupby("month")["hours"].sum(min_count=1)
-            )
-
-        if "stress" in chart.columns:
-            chart["stress"] = pd.to_numeric(
-                chart["stress"], errors="coerce"
-            )
-
-            st.subheader("Reported Stress Trends")
-            st.caption("Monthly mean of available self-reported stress values; not a clinical assessment.")
-            st.line_chart(
-                chart.groupby("month")["stress"].mean()
-            )
+    summary = st.session_state.dashboard_cache.get(signature, lambda: monthly_summary(df))
+    if not summary.empty:
+        for column in summary.columns:
+            st.subheader(column)
+            if column == 'Mean reported stress':
+                st.caption('Self-reported values, not a clinical assessment.')
+                st.line_chart(summary[column])
+            else:
+                st.bar_chart(summary[column])
+        st.subheader("Monthly values (chart data alternative)")
+        st.dataframe(summary.reset_index(), use_container_width=True)
+        st.text(summary.to_string())
+    else:
+        st.info("No valid dated records for monthly charts.")
 
     st.subheader("Source Evidence")
     st.dataframe(df, use_container_width=True)
@@ -379,6 +389,16 @@ with tab5:
             "year_in_review.md",
             disabled=not reviewed
         )
+
+with st.sidebar.expander("Performance and cache controls"):
+    for name in ('parse_cache', 'dashboard_cache', 'evidence_cache', 'ai_cache'):
+        cache = st.session_state[name]
+        st.text(f"{name}: {cache.hits} hits, {cache.misses} misses")
+        st.caption(f"Compute time: {cache.compute_seconds:.3f} seconds")
+    if st.button("Clear caches / request fresh AI output"):
+        for name in ('parse_cache', 'dashboard_cache', 'evidence_cache', 'ai_cache'):
+            st.session_state[name].items.clear()
+        st.rerun()
 
 st.divider()
 st.caption("YearLens AI | PromptWars | Powered by Gemini")
