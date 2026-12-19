@@ -1,5 +1,7 @@
 
 import json
+import hashlib
+from services.security import MAX_FILES, MAX_RECORDS, redact_contacts, contains_contacts, allowed_file
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
@@ -73,7 +75,7 @@ uploads = st.sidebar.file_uploader(
     accept_multiple_files=True
 )
 
-notes = st.sidebar.text_area("Enter journal notes")
+notes = st.sidebar.text_area("Enter journal notes", max_chars=20000)
 
 st.sidebar.caption(
     "Private records are excluded from sharing. "
@@ -98,8 +100,10 @@ if demo:
 if uploads:
     valid_files = []
 
-    for file in uploads:
-        if file.size <= 2 * 1024 * 1024:
+    if len(uploads) > MAX_FILES:
+        st.warning(f"Only the first {MAX_FILES} files are processed.")
+    for file in uploads[:MAX_FILES]:
+        if allowed_file(file.name, file.size):
             valid_files.append((file.name, file.getvalue()))
         else:
             st.warning(f"{file.name} exceeds 2 MB")
@@ -116,7 +120,9 @@ if notes.strip():
         if line.strip()
     ])
 
-records = records[:500]
+if len(records) > MAX_RECORDS:
+    st.warning(f"Only the first {MAX_RECORDS} records are used.")
+records = records[:MAX_RECORDS]
 
 for i, record in enumerate(records):
     record["evidence_id"] = f"E{i+1:03d}"
@@ -128,7 +134,7 @@ if not records:
 df = pd.DataFrame(records)
 
 # Reset old analysis when data changes
-signature = json.dumps(records, default=str, sort_keys=True)
+signature = hashlib.sha256(json.dumps(records, default=str, sort_keys=True).encode()).hexdigest()
 
 if st.session_state.get("signature") != signature:
     st.session_state.signature = signature
@@ -237,7 +243,7 @@ with tab2:
         show_evidence(st.session_state.analysis, records)
 
         correction = st.text_area(
-            "Challenge or correct an AI conclusion"
+            "Challenge or correct an AI conclusion", max_chars=4000
         )
 
         if st.button(
@@ -265,6 +271,7 @@ with tab3:
 
     question = st.chat_input(
         "Which month was most demanding?",
+        max_chars=2000,
         disabled=not consent
     )
 
@@ -291,6 +298,7 @@ with tab3:
                         "role": "assistant",
                         "content": answer
                     })
+                    st.session_state.messages = st.session_state.messages[-20:]
 
 # ---------------- ACTION PLAN ----------------
 
@@ -320,7 +328,7 @@ with tab4:
 # ---------------- SHARE STORY ----------------
 
 with tab5:
-    st.subheader("Privacy-Safe Year in Review")
+    st.subheader("Privacy-Filtered Year in Review")
 
     st.info(
         f"{len(private_ids)} private records excluded."
@@ -336,14 +344,17 @@ with tab5:
     ):
 
         with st.spinner("Creating your story..."):
-            result = ask_ai(story_prompt(), public_records)
+            result = ask_ai(story_prompt(), redact_contacts(public_records))
+            if result and contains_contacts(result):
+                st.warning("Story withheld: possible contact details detected. Please retry.")
+                result = None
 
             if result:
                 st.session_state.story = result
 
     if st.session_state.story:
         st.markdown(st.session_state.story)
-        show_evidence(st.session_state.story, public_records)
+        show_evidence(st.session_state.story, redact_contacts(public_records))
 
         st.warning("Review for sensitive details before sharing.")
 

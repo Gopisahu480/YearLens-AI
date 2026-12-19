@@ -1,16 +1,22 @@
 import pandas as pd
 from icalendar import Calendar
+from services.security import allowed_file, MAX_FILES, MAX_RECORDS
 
 def load_data(files):
     """Parse uploaded CSV, text and calendar files."""
     records = []
     errors = []
 
-    for name, content in files:
+    for name, content in files[:MAX_FILES]:
+        if len(records) >= MAX_RECORDS:
+            break
+        if not allowed_file(name, len(content)):
+            errors.append(f"Unsupported or oversized file: {name}")
+            continue
         try:
             if name.lower().endswith(".csv"):
                 import io
-                df = pd.read_csv(io.BytesIO(content))
+                df = pd.read_csv(io.BytesIO(content), nrows=MAX_RECORDS-len(records))
                 for row in df.to_dict("records"):
                     records.append({
                         **row,
@@ -19,6 +25,8 @@ def load_data(files):
 
             elif name.lower().endswith(".txt"):
                 for line in content.decode("utf-8").splitlines():
+                    if len(records) >= MAX_RECORDS:
+                        break
                     if line.strip():
                         records.append({
                             "activity": line,
@@ -29,6 +37,8 @@ def load_data(files):
                 calendar = Calendar.from_ical(content)
 
                 for event in calendar.walk("VEVENT"):
+                    if len(records) >= MAX_RECORDS:
+                        break
                     start = event.get("DTSTART")
 
                     records.append({
